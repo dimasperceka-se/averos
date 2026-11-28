@@ -56,6 +56,9 @@ Information System – Operator API Reference" and the V4 WSDL/XSDs.
 - The EUIS connection (web-service username, authentication key, WebServiceClientId,
   optional Web Service Access Identifier) is entered on the same page. The key is
   sealed with AES-256-GCM (`EUIS_CREDENTIAL_ENC_KEY`) and never shown again.
+- Or set one server-wide identity in `.env` (`EUIS_USERNAME`, `EUIS_AUTH_KEY`,
+  `EUIS_CLIENT_ID`, optional `EUIS_OPERATOR_ACCESS_ID`): accounts without their own
+  connection use it, so they all file for that operator. The page shows it read-only.
 - Requests use WS-Security UsernameToken (PasswordDigest) with a timestamp.
 - Submit once: the statement is marked SUBMITTING with an internal reference before
   the request leaves; an unclear outcome becomes "Check needed" and is resolved by

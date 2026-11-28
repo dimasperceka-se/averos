@@ -100,29 +100,38 @@ export default function EuisConnection({ onChange }: { onChange?: () => void }) 
               ["Name", identity.name],
               ["Web-service username", identity.username],
               ["WebServiceClientId", identity.clientId],
-              ["Authentication key", "•••••••• (saved)"],
+              ["Authentication key", identity.source === "env" ? "•••••••• (server configuration)" : "•••••••• (saved)"],
               ...(identity.operatorAccessId ? [["Web Service Access Identifier", identity.operatorAccessId]] : []),
               [
                 "Last connection test",
                 identity.lastTest ? `${identity.lastTest.ok ? "Passed" : "Failed"} · ${formatDateTime(identity.lastTest.at)}` : "Not run yet",
               ],
-            ].map(([k, v]) => (
+            ]
+              .filter(([k]) => identity.source !== "env" || k !== "Last connection test")
+              .map(([k, v]) => (
               <div key={k} className="flex min-w-0 flex-col gap-1">
                 <dt className="text-[13px] text-slate-500">{k}</dt>
                 <dd className="m-0 font-semibold break-all">{v}</dd>
               </div>
             ))}
           </dl>
+          {identity.source === "env" && (
+            <p className="m-0 text-[13px] text-slate-500">Set on the server (EUIS_USERNAME, EUIS_AUTH_KEY, EUIS_CLIENT_ID in .env). Change it there.</p>
+          )}
           <div className="flex flex-wrap items-center gap-2.5">
             <button type="button" onClick={test} disabled={busy !== ""} className={ui.btnDark}>
               {busy === "test" ? "Testing…" : "Test connection"}
             </button>
-            <button type="button" onClick={() => setEditing(true)} disabled={busy !== ""} className={ui.btnOutline}>
-              Edit
-            </button>
-            <button type="button" onClick={remove} disabled={busy !== ""} className="text-[13px] font-semibold text-slate-600 hover:text-red-800">
-              Remove
-            </button>
+            {identity.source !== "env" && (
+              <>
+                <button type="button" onClick={() => setEditing(true)} disabled={busy !== ""} className={ui.btnOutline}>
+                  Edit
+                </button>
+                <button type="button" onClick={remove} disabled={busy !== ""} className="text-[13px] font-semibold text-slate-600 hover:text-red-800">
+                  Remove
+                </button>
+              </>
+            )}
           </div>
         </>
       )}

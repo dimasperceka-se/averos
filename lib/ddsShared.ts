@@ -171,6 +171,8 @@ export type EuisIdentityView = {
   hasKey: true;
   updatedAt: number;
   lastTest?: { ok: boolean; at: number; message: string };
+  /** "env": the server-wide identity from the environment, not editable here. */
+  source?: "account" | "env";
 };
 
 export type DdsQuota = { paid: boolean; usedHa: number; limitHa: number | null };
