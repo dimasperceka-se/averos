@@ -67,26 +67,13 @@ test("a screened plot goes from draft to an Available DDS, then is withdrawn", a
   await expect(create.getByText("Kebun Kopi Bogor B")).toHaveCount(0);
   await expect(create.getByText("2 plots haven’t passed screening and can’t be included.")).toBeVisible();
 
-  // Connect EUIS on the same page: a wrong key fails the echo test, the right one passes.
-  await page.getByRole("link", { name: "Connect EUIS" }).click();
-  await expect(page).toHaveURL(/\/dashboard\/dds#euis$/);
-  const euis = page.getByRole("region", { name: "EUIS connection", exact: true });
-  await euis.getByLabel("Web-service username").fill("e2e-operator");
-  await euis.getByLabel("Authentication key").fill("wrong-key");
-  await euis.getByLabel("WebServiceClientId").fill("eudr-test");
-  await euis.getByRole("button", { name: "Save connection" }).click();
-  await expect(euis.getByText("EUIS connection saved.", { exact: false })).toBeVisible();
-  await expect(euis.getByText("•••••••• (saved)")).toBeVisible();
-  await expect(page.getByRole("link", { name: "Connect EUIS" })).toHaveCount(0);
-  await euis.getByRole("button", { name: "Test connection" }).click();
-  await expect(euis.getByText("Connection failed: InternalSystemException")).toBeVisible();
-  await euis.getByRole("button", { name: "Edit" }).click();
-  await euis.getByLabel("Authentication key").fill(MOCK_KEY);
-  await euis.getByRole("button", { name: "Save connection" }).click();
-  await euis.getByRole("button", { name: "Test connection" }).click();
-  await expect(euis.getByText("Connected. EUIS answered the echo test (“OK”).")).toBeVisible();
-  const identity = await (await page.request.get("/api/euis/identity")).json();
-  expect(JSON.stringify(identity)).not.toContain(MOCK_KEY);
+  // No connection form: the EUIS identity comes from the server, and its key never reaches the page.
+  await expect(page.getByRole("region", { name: "EUIS connection", exact: true })).toHaveCount(0);
+  await expect(page.getByText("isn't set up on the server", { exact: false })).toHaveCount(0);
+  const overview = await (await page.request.get("/api/dds")).json();
+  expect(overview.identity).toMatchObject({ username: "e2e-operator", source: "env" });
+  expect(JSON.stringify(overview)).not.toContain(MOCK_KEY);
+  expect((await page.request.put("/api/euis/identity", { data: { username: "x", authKey: "y", clientId: "z" } })).ok()).toBe(false);
 
   // New draft from plot A.
   await create.getByRole("checkbox", { name: /Kebun Kopi Bogor A/ }).check();
@@ -141,8 +128,6 @@ test("a screened plot goes from draft to an Available DDS, then is withdrawn", a
 
 test("a refused submit leaves a draft, and an unanswered one is never sent twice", async ({ page, browser, baseURL }) => {
   await signedInAccount(page, "ddsfail");
-  const username = `e2e-fail-${Date.now()}`;
-  expect((await page.request.put("/api/euis/identity", { data: { username, authKey: MOCK_KEY, clientId: "eudr-test" } })).ok()).toBeTruthy();
 
   // Not passed: refused before anything is created.
   const notPassed = await page.request.post("/api/dds", { data: { plots: [PLOTS[1]] } });
@@ -173,7 +158,9 @@ test("a refused submit leaves a draft, and an unanswered one is never sent twice
   const again = await page.request.post(`${url}/submit`, { data: { confirm: true } });
   expect(again.status()).toBe(409);
 
-  const filed = (await mockRecords()).filter((r) => r.user === username);
+  // Every attempt of this statement carries its id in the internal reference.
+  const ofThis = (r: { internalReference: string }) => r.internalReference.includes(`-${statement.id.slice(0, 8).toUpperCase()}-`);
+  const filed = (await mockRecords()).filter(ofThis);
   expect(filed.map((r) => r.internalReference)).toEqual([ref]); // the fault stored nothing, the timeout exactly once
 
   // "Check EUIS" finds it by the internal reference and follows it from there.
@@ -187,7 +174,7 @@ test("a refused submit leaves a draft, and an unanswered one is never sent twice
   }
   await expect(found).toBeVisible();
   await expect(page.getByTestId("dds-status")).toHaveText("Available", { timeout: 30_000 });
-  expect((await mockRecords()).filter((r) => r.user === username)).toHaveLength(1);
+  expect((await mockRecords()).filter(ofThis)).toHaveLength(1);
 
   // Statements belong to their owner.
   const other = await browser.newContext({ baseURL });
@@ -201,7 +188,6 @@ test("free users can file DDS for at most 10 ha of distinct plots", async ({ pag
   const nine = plot(1, "Nine hectare plot", NINE_HA_PLOT, 8.92, { eudr: passedResult });
   const medium = plot(2, "Medium plot", MEDIUM_PLOT, 2.4, { eudr: passedResult });
   await signedInAccount(page, "ddsquota");
-  expect((await page.request.put("/api/euis/identity", { data: { username: `e2e-quota-${Date.now()}`, authKey: MOCK_KEY, clientId: "eudr-test" } })).ok()).toBeTruthy();
 
   const draft = async (plots: unknown[]) => {
     const { statement } = await (await page.request.post("/api/dds", { data: { plots } })).json();
@@ -244,7 +230,7 @@ test("accounts without DDS access see it as Soon, and every DDS API refuses them
   expect((await (await page.request.get("/api/dds/access")).json()).enabled).toBe(false);
   expect((await page.request.get("/api/dds")).status()).toBe(403);
   expect((await page.request.post("/api/dds", { data: { plots: [PLOTS[0]] } })).status()).toBe(403);
-  expect((await page.request.put("/api/euis/identity", { data: { username: "x", authKey: MOCK_KEY, clientId: "eudr-test" } })).status()).toBe(403);
+  expect((await page.request.get(`/api/dds/00000000-0000-4000-8000-000000000000`)).status()).toBe(403);
 
   await page.goto("/dashboard/eudr");
   const nav = page.getByRole("navigation", { name: "Dashboard" });

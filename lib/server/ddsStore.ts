@@ -18,7 +18,7 @@ export type EuisIdentity = {
   username: string;
   clientId: string;
   operatorAccessId: string;
-  /** AES-256-GCM sealed authentication key (see euis/secret.ts). */
+  /** Unused since the EUIS identity comes from the server environment; kept for old records. */
   authKeySealed: string;
   updatedAt: number;
   lastTest?: { ok: boolean; at: number; message: string };
