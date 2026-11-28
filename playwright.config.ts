@@ -41,6 +41,10 @@ export default defineConfig({
       // DDS Submission talks to the built-in mock EUIS, never to the real one,
       // and may ask for the status right away instead of after an hour.
       EUIS_MOCK: "1",
+      // The server-wide EUIS identity; the mock accepts this key.
+      EUIS_USERNAME: "e2e-operator",
+      EUIS_AUTH_KEY: "averos-mock-key",
+      EUIS_CLIENT_ID: "eudr-test",
       EUIS_BASE_URL: `${baseURL}/api/euis-mock`,
       EUIS_MOCK_ANALYSIS_MS: "1500",
       EUIS_STATUS_FIRST_CHECK_SEC: "0",

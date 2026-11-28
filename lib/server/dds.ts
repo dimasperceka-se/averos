@@ -19,7 +19,6 @@ import {
 import { billedPlots } from "./billingGeometry";
 import { billingSummary } from "./billing";
 import { DdsError, ddsTransaction, readDdsState, type DdsState, type DdsStatement, type EuisIdentity, type StoredPlot } from "./ddsStore";
-import { SecretConfigError, openSecret, sealSecret } from "./euis/secret";
 import {
   EuisFault,
   EuisUnreachable,
@@ -27,7 +26,6 @@ import {
   getDds,
   getDdsByInternalReference,
   submitDds,
-  testEcho,
   withdrawDds,
   type DdsOverview,
   type EuisCredentials,
@@ -86,15 +84,13 @@ function describe(e: unknown): string {
   return (e as Error)?.message || String(e);
 }
 
-/** Marks the server-wide identity from .env; its key is read from the environment, never stored. */
-const ENV_SEALED = "env:EUIS_AUTH_KEY";
-
 /**
- * Optional server-wide EUIS identity (EUIS_USERNAME, EUIS_AUTH_KEY, EUIS_CLIENT_ID and
- * optionally EUIS_OPERATOR_ACCESS_ID, EUIS_NAME). Used by every account that may use DDS
- * Submission and has not saved its own connection, so they all file for that operator.
+ * The one EUIS identity Averos files with, from the server environment: EUIS_USERNAME,
+ * EUIS_AUTH_KEY, EUIS_CLIENT_ID and optionally EUIS_OPERATOR_ACCESS_ID, EUIS_NAME. Every
+ * account allowed to use DDS Submission files for that operator. The key stays on the
+ * server: it is read when needed and never stored or sent to the browser.
  */
-function envIdentity(): EuisIdentity | null {
+function serverIdentity(): EuisIdentity | null {
   const username = process.env.EUIS_USERNAME?.trim();
   const authKey = process.env.EUIS_AUTH_KEY?.trim();
   const clientId = process.env.EUIS_CLIENT_ID?.trim();
@@ -104,36 +100,21 @@ function envIdentity(): EuisIdentity | null {
     username,
     clientId,
     operatorAccessId: process.env.EUIS_OPERATOR_ACCESS_ID?.trim() || "",
-    authKeySealed: ENV_SEALED,
+    authKeySealed: "",
     updatedAt: 0,
   };
 }
 
-/** The account's own connection, otherwise the server-wide one. */
-const effectiveIdentity = (state: DdsState): EuisIdentity | null => state.identity ?? envIdentity();
+const NOT_CONFIGURED = "DDS Submission isn't set up on the server yet (EUIS connection missing).";
 
 function credentials(identity: EuisIdentity | null): EuisCredentials {
-  if (!identity) throw new DdsError("Connect your EUIS Acceptance account on the DDS Submission page first.", 409);
-  try {
-    return {
-      username: identity.username,
-      authKey: identity.authKeySealed === ENV_SEALED ? process.env.EUIS_AUTH_KEY!.trim() : openSecret(identity.authKeySealed),
-      clientId: identity.clientId,
-      operatorAccessId: identity.operatorAccessId || undefined,
-    };
-  } catch (e) {
-    if (e instanceof SecretConfigError) throw new DdsError(e.message, 503);
-    throw e;
-  }
-}
-
-function seal(key: string): string {
-  try {
-    return sealSecret(key);
-  } catch (e) {
-    if (e instanceof SecretConfigError) throw new DdsError(e.message, 503);
-    throw e;
-  }
+  if (!identity) throw new DdsError(NOT_CONFIGURED, 503);
+  return {
+    username: identity.username,
+    authKey: process.env.EUIS_AUTH_KEY!.trim(),
+    clientId: identity.clientId,
+    operatorAccessId: identity.operatorAccessId || undefined,
+  };
 }
 
 /* --------------------------------- Views ---------------------------------- */
@@ -147,8 +128,7 @@ function identityView(identity: EuisIdentity | null): EuisIdentityView | null {
     operatorAccessId: identity.operatorAccessId,
     hasKey: true,
     updatedAt: identity.updatedAt,
-    lastTest: identity.lastTest,
-    source: identity.authKeySealed === ENV_SEALED ? "env" : "account",
+    source: "env",
   };
 }
 
@@ -208,7 +188,7 @@ function readiness(st: DdsStatement, ctx: ReadinessContext): ReadinessItem[] {
     key: "identity",
     label: "EUIS Acceptance connection",
     ok: !!ctx.identity,
-    detail: ctx.identity ? `Web-service user ${ctx.identity.username}` : "Connect your EUIS web-service user on the DDS Submission page.",
+    detail: ctx.identity ? `Web-service user ${ctx.identity.username}` : NOT_CONFIGURED,
   });
 
   // Plots were checked when the draft was made: valid and passed screening.
@@ -300,7 +280,7 @@ function readiness(st: DdsStatement, ctx: ReadinessContext): ReadinessItem[] {
 }
 
 const contextFor = (state: DdsState, paid: boolean, st: DdsStatement): ReadinessContext => ({
-  identity: effectiveIdentity(state),
+  identity: serverIdentity(),
   paid,
   used: usedKeys(state, st.id),
 });
@@ -338,7 +318,7 @@ export async function ddsOverview(user: User) {
   const statements = Object.values(state.statements)
     .sort((a, b) => b.createdAt - a.createdAt)
     .map((st) => view(st));
-  return { identity: identityView(effectiveIdentity(state)), statements, quota: quotaOf(state, billing.paid), environment: euisEndpoint().environment };
+  return { identity: identityView(serverIdentity()), statements, quota: quotaOf(state, billing.paid), environment: euisEndpoint().environment };
 }
 
 export async function getStatement(user: User, id: string) {
@@ -346,7 +326,7 @@ export async function getStatement(user: User, id: string) {
   const st = state.statements[id];
   if (!st) throw new DdsError("Statement not found.", 404);
   const items = st.status === "DRAFT" ? readiness(st, contextFor(state, billing.paid, st)) : undefined;
-  return { statement: view(st, items), identity: identityView(effectiveIdentity(state)), quota: quotaOf(state, billing.paid), environment: euisEndpoint().environment };
+  return { statement: view(st, items), identity: identityView(serverIdentity()), quota: quotaOf(state, billing.paid), environment: euisEndpoint().environment };
 }
 
 const MAX_PLOTS_PER_DDS = 1000;
@@ -483,7 +463,7 @@ export async function submitStatement(user: User, id: string, input: { confirm?:
     if (st.status !== "DRAFT") throw new DdsError("This statement has already been sent.", 409);
     const items = readiness(st, contextFor(state, billing.paid, st));
     if (items.some((i) => !i.ok)) throw new DdsError("The statement isn't ready to submit.", 409, { readiness: items });
-    const cred = credentials(effectiveIdentity(state));
+    const cred = credentials(serverIdentity());
     st.attempt += 1;
     const ref = internalReference(st);
     const xml = submitDdsRequest(st.details, st.plots, ref);
@@ -580,7 +560,7 @@ export async function refreshStatement(user: User, id: string) {
     if (st.nextCheckAt && now() < st.nextCheckAt) {
       throw new DdsError("EUIS was asked recently. Averos checks again later.", 429, { nextCheckAt: st.nextCheckAt });
     }
-    const cred = credentials(effectiveIdentity(state));
+    const cred = credentials(serverIdentity());
     const resolving = status === "POSSIBLY_FILED";
     // Reserve the slot first, so parallel clicks never become parallel EUIS calls.
     st.nextCheckAt = now() + (resolving ? RESOLVE_INTERVAL_MS() : CHECK_INTERVAL_MS());
@@ -647,7 +627,7 @@ export async function withdrawStatement(user: User, id: string) {
     const st = state.statements[id];
     if (!st) throw new DdsError("Statement not found.", 404);
     if (st.status !== "AVAILABLE" || !st.euis.uuid) throw new DdsError("Only an Available DDS can be withdrawn.", 409);
-    return { cred: credentials(effectiveIdentity(state)), uuid: st.euis.uuid };
+    return { cred: credentials(serverIdentity()), uuid: st.euis.uuid };
   });
   let result: { uuid: string; status: string } | undefined;
   let failure: unknown;
@@ -674,65 +654,4 @@ export async function withdrawStatement(user: User, id: string) {
   if (failure instanceof EuisFault) throw new DdsError(`EUIS refused the withdrawal: ${describe(failure)}`, 409);
   if (failure) throw new DdsError("No confirmation from EUIS. Refresh the status to see whether the withdrawal went through.", 502);
   return getStatement(user, id);
-}
-
-/* -------------------------------- Identity -------------------------------- */
-
-export async function getIdentity(user: User) {
-  const state = await readDdsState(user.uid);
-  return { identity: identityView(effectiveIdentity(state)), environment: euisEndpoint().environment };
-}
-
-export async function saveIdentity(user: User, input: Record<string, unknown>) {
-  const name = text(input.name, 100);
-  const username = text(input.username, 100);
-  const clientId = text(input.clientId, 100);
-  const operatorAccessId = text(input.operatorAccessId, 32);
-  const authKey = typeof input.authKey === "string" ? input.authKey.trim() : "";
-  if (!username) throw new DdsError("Enter the web-service username.");
-  if (!clientId) throw new DdsError("Enter the WebServiceClientId from the Web Services Access section of your EUDR profile.");
-  if (operatorAccessId && !/^[A-Za-z0-9._-]+$/.test(operatorAccessId)) throw new DdsError("The Web Service Access Identifier has unexpected characters.");
-  if (authKey.length > 500 || /\s/.test(authKey)) throw new DdsError("The authentication key looks wrong.");
-  await ddsTransaction(user, (state) => {
-    const prev = state.identity;
-    if (!authKey && !prev) throw new DdsError("Enter the authentication key.");
-    const sealed = authKey ? seal(authKey) : prev!.authKeySealed;
-    const unchanged = !!prev && !authKey && prev.username === username && prev.clientId === clientId && prev.operatorAccessId === operatorAccessId;
-    state.identity = {
-      name: name || username,
-      username,
-      clientId,
-      operatorAccessId,
-      authKeySealed: sealed,
-      updatedAt: now(),
-      ...(unchanged && prev?.lastTest ? { lastTest: prev.lastTest } : {}),
-    };
-  });
-  return getIdentity(user);
-}
-
-export async function deleteIdentity(user: User) {
-  await ddsTransaction(user, (state) => {
-    state.identity = null;
-  });
-  return { identity: null };
-}
-
-/** EudrEchoService.testEcho with the saved identity. */
-export async function testIdentity(user: User) {
-  const state = await readDdsState(user.uid);
-  const identity = effectiveIdentity(state);
-  const cred = credentials(identity);
-  let result: { ok: boolean; message: string };
-  try {
-    const status = await testEcho(cred);
-    result = { ok: true, message: `EUIS answered the echo test${status ? ` (“${status}”)` : ""}.` };
-  } catch (e) {
-    result = { ok: false, message: describe(e) };
-  }
-  await ddsTransaction(user, (s) => {
-    // The server-wide identity is not stored, so only an account's own connection keeps its last test.
-    if (s.identity && identity!.authKeySealed !== ENV_SEALED && s.identity.updatedAt === identity!.updatedAt) s.identity.lastTest = { ...result, at: now() };
-  });
-  return { ...result, environment: euisEndpoint().environment };
 }

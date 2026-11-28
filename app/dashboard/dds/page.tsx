@@ -8,7 +8,6 @@ import { plotScreening } from "@/lib/dds";
 import { STATUS_BADGE, STATUS_LABEL, type DdsView } from "@/lib/ddsShared";
 import { ddsApi, environmentLabel, formatDateTime, type DdsOverviewData } from "@/lib/ddsClient";
 import { ui } from "@/components/dds/ui";
-import EuisConnection from "@/components/dds/EuisConnection";
 
 const COLS = "grid grid-cols-[1.6fr_0.9fr_0.8fr_1fr_80px] items-center gap-2.5";
 const ha = (n: number) => `${n.toFixed(2)} ha`;
@@ -96,15 +95,9 @@ export default function DdsSubmissionPage() {
       )}
 
       {data && !data.identity && (
-        <section aria-label="EUIS connection needed" className={`${ui.card} flex flex-wrap items-center justify-between gap-3 p-5`}>
-          <div className="flex flex-col gap-1">
-            <strong className="text-[15px] text-slate-900">Connect your EUIS Acceptance account</strong>
-            <span className="text-sm text-slate-600">Add your web-service user and authentication key below before submitting.</span>
-          </div>
-          <a href="#euis" className={ui.btnDark}>
-            Connect EUIS
-          </a>
-        </section>
+        <p role="alert" className="m-0 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          DDS Submission isn&apos;t set up on the server yet, so statements can be drafted but not sent. Please contact the Averos team.
+        </p>
       )}
 
       <section aria-label="Statements" className={`${ui.card} overflow-hidden`}>
@@ -204,7 +197,6 @@ export default function DdsSubmissionPage() {
         )}
       </section>
 
-      <EuisConnection onChange={load} />
     </>
   );
 }
