@@ -86,12 +86,38 @@ function describe(e: unknown): string {
   return (e as Error)?.message || String(e);
 }
 
+/** Marks the server-wide identity from .env; its key is read from the environment, never stored. */
+const ENV_SEALED = "env:EUIS_AUTH_KEY";
+
+/**
+ * Optional server-wide EUIS identity (EUIS_USERNAME, EUIS_AUTH_KEY, EUIS_CLIENT_ID and
+ * optionally EUIS_OPERATOR_ACCESS_ID, EUIS_NAME). Used by every account that may use DDS
+ * Submission and has not saved its own connection, so they all file for that operator.
+ */
+function envIdentity(): EuisIdentity | null {
+  const username = process.env.EUIS_USERNAME?.trim();
+  const authKey = process.env.EUIS_AUTH_KEY?.trim();
+  const clientId = process.env.EUIS_CLIENT_ID?.trim();
+  if (!username || !authKey || !clientId) return null;
+  return {
+    name: process.env.EUIS_NAME?.trim() || username,
+    username,
+    clientId,
+    operatorAccessId: process.env.EUIS_OPERATOR_ACCESS_ID?.trim() || "",
+    authKeySealed: ENV_SEALED,
+    updatedAt: 0,
+  };
+}
+
+/** The account's own connection, otherwise the server-wide one. */
+const effectiveIdentity = (state: DdsState): EuisIdentity | null => state.identity ?? envIdentity();
+
 function credentials(identity: EuisIdentity | null): EuisCredentials {
-  if (!identity) throw new DdsError("Add your EUIS Acceptance connection in Settings first.", 409);
+  if (!identity) throw new DdsError("Connect your EUIS Acceptance account on the DDS Submission page first.", 409);
   try {
     return {
       username: identity.username,
-      authKey: openSecret(identity.authKeySealed),
+      authKey: identity.authKeySealed === ENV_SEALED ? process.env.EUIS_AUTH_KEY!.trim() : openSecret(identity.authKeySealed),
       clientId: identity.clientId,
       operatorAccessId: identity.operatorAccessId || undefined,
     };
@@ -122,6 +148,7 @@ function identityView(identity: EuisIdentity | null): EuisIdentityView | null {
     hasKey: true,
     updatedAt: identity.updatedAt,
     lastTest: identity.lastTest,
+    source: identity.authKeySealed === ENV_SEALED ? "env" : "account",
   };
 }
 
@@ -273,7 +300,7 @@ function readiness(st: DdsStatement, ctx: ReadinessContext): ReadinessItem[] {
 }
 
 const contextFor = (state: DdsState, paid: boolean, st: DdsStatement): ReadinessContext => ({
-  identity: state.identity,
+  identity: effectiveIdentity(state),
   paid,
   used: usedKeys(state, st.id),
 });
@@ -311,7 +338,7 @@ export async function ddsOverview(user: User) {
   const statements = Object.values(state.statements)
     .sort((a, b) => b.createdAt - a.createdAt)
     .map((st) => view(st));
-  return { identity: identityView(state.identity), statements, quota: quotaOf(state, billing.paid), environment: euisEndpoint().environment };
+  return { identity: identityView(effectiveIdentity(state)), statements, quota: quotaOf(state, billing.paid), environment: euisEndpoint().environment };
 }
 
 export async function getStatement(user: User, id: string) {
@@ -319,7 +346,7 @@ export async function getStatement(user: User, id: string) {
   const st = state.statements[id];
   if (!st) throw new DdsError("Statement not found.", 404);
   const items = st.status === "DRAFT" ? readiness(st, contextFor(state, billing.paid, st)) : undefined;
-  return { statement: view(st, items), identity: identityView(state.identity), quota: quotaOf(state, billing.paid), environment: euisEndpoint().environment };
+  return { statement: view(st, items), identity: identityView(effectiveIdentity(state)), quota: quotaOf(state, billing.paid), environment: euisEndpoint().environment };
 }
 
 const MAX_PLOTS_PER_DDS = 1000;
@@ -456,7 +483,7 @@ export async function submitStatement(user: User, id: string, input: { confirm?:
     if (st.status !== "DRAFT") throw new DdsError("This statement has already been sent.", 409);
     const items = readiness(st, contextFor(state, billing.paid, st));
     if (items.some((i) => !i.ok)) throw new DdsError("The statement isn't ready to submit.", 409, { readiness: items });
-    const cred = credentials(state.identity);
+    const cred = credentials(effectiveIdentity(state));
     st.attempt += 1;
     const ref = internalReference(st);
     const xml = submitDdsRequest(st.details, st.plots, ref);
@@ -553,7 +580,7 @@ export async function refreshStatement(user: User, id: string) {
     if (st.nextCheckAt && now() < st.nextCheckAt) {
       throw new DdsError("EUIS was asked recently. Averos checks again later.", 429, { nextCheckAt: st.nextCheckAt });
     }
-    const cred = credentials(state.identity);
+    const cred = credentials(effectiveIdentity(state));
     const resolving = status === "POSSIBLY_FILED";
     // Reserve the slot first, so parallel clicks never become parallel EUIS calls.
     st.nextCheckAt = now() + (resolving ? RESOLVE_INTERVAL_MS() : CHECK_INTERVAL_MS());
@@ -620,7 +647,7 @@ export async function withdrawStatement(user: User, id: string) {
     const st = state.statements[id];
     if (!st) throw new DdsError("Statement not found.", 404);
     if (st.status !== "AVAILABLE" || !st.euis.uuid) throw new DdsError("Only an Available DDS can be withdrawn.", 409);
-    return { cred: credentials(state.identity), uuid: st.euis.uuid };
+    return { cred: credentials(effectiveIdentity(state)), uuid: st.euis.uuid };
   });
   let result: { uuid: string; status: string } | undefined;
   let failure: unknown;
@@ -653,7 +680,7 @@ export async function withdrawStatement(user: User, id: string) {
 
 export async function getIdentity(user: User) {
   const state = await readDdsState(user.uid);
-  return { identity: identityView(state.identity), environment: euisEndpoint().environment };
+  return { identity: identityView(effectiveIdentity(state)), environment: euisEndpoint().environment };
 }
 
 export async function saveIdentity(user: User, input: Record<string, unknown>) {
@@ -694,7 +721,7 @@ export async function deleteIdentity(user: User) {
 /** EudrEchoService.testEcho with the saved identity. */
 export async function testIdentity(user: User) {
   const state = await readDdsState(user.uid);
-  const identity = state.identity;
+  const identity = effectiveIdentity(state);
   const cred = credentials(identity);
   let result: { ok: boolean; message: string };
   try {
@@ -704,7 +731,8 @@ export async function testIdentity(user: User) {
     result = { ok: false, message: describe(e) };
   }
   await ddsTransaction(user, (s) => {
-    if (s.identity && s.identity.updatedAt === identity!.updatedAt) s.identity.lastTest = { ...result, at: now() };
+    // The server-wide identity is not stored, so only an account's own connection keeps its last test.
+    if (s.identity && identity!.authKeySealed !== ENV_SEALED && s.identity.updatedAt === identity!.updatedAt) s.identity.lastTest = { ...result, at: now() };
   });
   return { ...result, environment: euisEndpoint().environment };
 }

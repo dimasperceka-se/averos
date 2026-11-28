@@ -49,7 +49,7 @@ function riskBadge(plot: Plot) {
 
 export default function EudrResultsPage() {
   const router = useRouter();
-  const { plots } = usePlotStore();
+  const { plots, workspaceLoaded } = usePlotStore();
 
   return (
     <main className="min-h-screen">
@@ -111,7 +111,14 @@ export default function EudrResultsPage() {
                     </tr>
                   );
                 })}
-                {plots.length === 0 && (
+                {plots.length === 0 && !workspaceLoaded && (
+                  <tr>
+                    <td colSpan={6} role="status" className="py-8 text-center text-sm text-slate-400">
+                      Loading your plots…
+                    </td>
+                  </tr>
+                )}
+                {plots.length === 0 && workspaceLoaded && (
                   <tr>
                     <td colSpan={6} className="py-8 text-center text-sm text-slate-400">
                       No plots to analyze. Add a plot from the dashboard first.

@@ -10,13 +10,16 @@ import { usePlotStore } from "@/lib/plotStore";
 
 export default function DashboardNavbar() {
   const router = useRouter();
-  const { userName, clear, refreshUser } = usePlotStore();
+  const { userName, clear, refreshUser, loadWorkspace, flushWorkspace } = usePlotStore();
 
   useEffect(() => {
     refreshUser();
-  }, [refreshUser]);
+    // Plots and results are saved to the account; bring them back after a new login.
+    void loadWorkspace();
+  }, [refreshUser, loadWorkspace]);
 
   const logout = async () => {
+    await flushWorkspace();
     try {
       await fetch("/api/auth/logout", { method: "POST" });
     } catch {
