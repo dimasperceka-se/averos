@@ -35,7 +35,7 @@ const isInvalid = (p: Plot) => !p.isValid;
 export default function DashboardPage() {
   const router = useRouter();
   const ddsAccess = useDdsAccess();
-  const { plots, userName, analyses, addPlots, updatePlots, setEudrDone } =
+  const { plots, userName, analyses, addPlots, updatePlots, setEudrDone, workspaceLoaded } =
     usePlotStore();
   const eudrSteps = analyses.map((k) => {
     const a = analysisByKey(k);
@@ -154,7 +154,11 @@ export default function DashboardPage() {
             </p>
           </div>
 
-          {plots.length === 0 ? (
+          {plots.length === 0 && !workspaceLoaded ? (
+            <p role="status" className="mx-auto mt-12 text-center text-sm text-slate-500">
+              Loading your plots…
+            </p>
+          ) : plots.length === 0 ? (
             <div className="mx-auto mt-12 max-w-md rounded-2xl border border-slate-200 bg-white p-10 text-center shadow-sm">
               <p className="text-base font-bold text-navy">No plots yet</p>
               <p className="mt-1 text-sm text-slate-500">

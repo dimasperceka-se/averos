@@ -73,7 +73,7 @@ async function paymentRequest(body: unknown) {
 }
 
 export default function CheckoutClient() {
-  const { plots } = usePlotStore();
+  const { plots, loadWorkspace } = usePlotStore();
   const [planId, setPlanId] = useState<PlanId>("payg");
   const [quote, setQuote] = useState<Quote | null>(null);
   const [error, setError] = useState("");
@@ -92,6 +92,7 @@ export default function CheckoutClient() {
     setEnvironment(data.environment); setSubscriptions(data.subscriptions);
   };
   useEffect(() => {
+    void loadWorkspace();
     setCancelled(new URLSearchParams(window.location.search).has("cancelled"));
     refreshBilling().catch(e => setError(e.message));
   }, []);

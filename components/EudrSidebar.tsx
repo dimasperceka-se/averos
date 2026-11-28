@@ -7,6 +7,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { BarChart3, Home, KeyRound, LogOut, Send } from "lucide-react";
 import { usePlotStore } from "@/lib/plotStore";
 import { useDdsAccess } from "@/lib/ddsClient";
+import AllowanceCard from "@/components/AllowanceCard";
 
 /** `gated`: only for accounts that have DDS Submission; others see it as "Soon". */
 const NAV = [
@@ -18,14 +19,15 @@ const NAV = [
 export default function EudrSidebar() {
   const router = useRouter();
   const pathname = usePathname();
-  const { userName, userEmail, clear, refreshUser } = usePlotStore();
+  const { userName, userEmail, clear, refreshUser, loadWorkspace, flushWorkspace } = usePlotStore();
   const ddsAccess = useDdsAccess();
   // The most specific item wins: /dashboard/dds/… marks DDS Submission, not Overview.
   const active = [...NAV].sort((a, b) => b.href.length - a.href.length).find((n) => pathname === n.href || pathname.startsWith(`${n.href}/`))?.href;
 
   useEffect(() => {
     refreshUser();
-  }, [refreshUser]);
+    void loadWorkspace();
+  }, [refreshUser, loadWorkspace]);
 
   const initials =
     userName
@@ -37,6 +39,7 @@ export default function EudrSidebar() {
       .join("") || "UN";
 
   const logout = async () => {
+    await flushWorkspace();
     try {
       await fetch("/api/auth/logout", { method: "POST" });
     } catch {
@@ -89,6 +92,7 @@ export default function EudrSidebar() {
       </nav>
 
       <div className="mt-auto space-y-3">
+        <AllowanceCard />
         {/* User card */}
         <div className="flex items-center gap-3 rounded-xl bg-white/10 p-3">
           <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-accent text-xs font-bold text-navy-deep">
