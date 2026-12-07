@@ -13,7 +13,7 @@ import Feature from "ol/Feature";
 import type { FeatureLike } from "ol/Feature";
 import { Polygon, LineString, Point } from "ol/geom";
 import { Style, Stroke, Fill, Circle as CircleStyle } from "ol/style";
-import { fromLonLat } from "ol/proj";
+import { fromLonLat, toLonLat } from "ol/proj";
 import { getArea } from "ol/sphere";
 import { defaults as defaultControls } from "ol/control";
 import type { Coordinate } from "ol/coordinate";
@@ -24,18 +24,64 @@ import {
   Hand,
   Layers,
   Loader2,
+  MapPin,
   Maximize2,
   Minimize2,
   Minus,
   Plus,
   Redo2,
   RotateCcw,
-  Search,
+  Shapes,
   Undo2,
 } from "lucide-react";
 
 type Mode = "grab" | "add";
 type Basemap = "osm" | "sat";
+/** polygon: click the plot's corners · point: one location plus the plot's area. */
+type Shape = "polygon" | "point";
+
+/** EUDR allows a single point instead of a polygon for plots up to 4 ha. */
+const POINT_MAX_HA = 4;
+const POINT_DEFAULT_HA = 1;
+
+/**
+ * Square of `areaHa` centred on `center` (EPSG:3857). Web Mercator stretches distances by
+ * 1/cos(latitude), so the side is scaled to keep the true ground area.
+ */
+function squareAround(center: Coordinate, areaHa: number): Coordinate[] {
+  const [x, y] = center;
+  const square = (half: number): Coordinate[] => [
+    [x - half, y + half],
+    [x + half, y + half],
+    [x + half, y - half],
+    [x - half, y - half],
+  ];
+  const lat = (toLonLat(center)[1] * Math.PI) / 180;
+  let half = Math.sqrt(areaHa * 10_000) / 2 / Math.cos(lat);
+  // One correction against the geodesic area, so the square has exactly the area entered.
+  const ring = square(half);
+  const measured = getArea(new Polygon([[...ring, ring[0]]]), { projection: "EPSG:3857" });
+  if (measured > 0) half *= Math.sqrt((areaHa * 10_000) / measured);
+  return square(half);
+}
+
+/** "lat, long" pairs, one per line (or separated by ";"). Returns null on any bad pair. */
+function parseLatLong(text: string): [number, number][] | null {
+  const pairs = text
+    .split(/[\n;]+/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (!pairs.length) return null;
+  const out: [number, number][] = [];
+  for (const pair of pairs) {
+    const parts = pair.split(/[\s,]+/).filter(Boolean).map(Number);
+    if (parts.length !== 2 || parts.some((n) => !Number.isFinite(n))) return null;
+    const [lat, lon] = parts;
+    if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
+    out.push([lat, lon]);
+  }
+  return out;
+}
 
 // Default view centered on a palm-oil region in Riau, Indonesia.
 const DEFAULT_CENTER: [number, number] = [101.45, 0.51];
@@ -49,8 +95,8 @@ export type PlotMapProps = {
   onToggleFullscreen: () => void;
   /** Footer CTA — only rendered in the fullscreen floating card. */
   onRunAnalysis?: () => void;
-  /** Reports the drawn polygon vertices (EPSG:3857) to the parent. */
-  onPolygonChange?: (coords: Coordinate[]) => void;
+  /** Reports the plot polygon (EPSG:3857) and a suggested name to the parent. */
+  onPolygonChange?: (coords: Coordinate[], name?: string) => void;
 };
 
 export default function PlotMap({
@@ -68,23 +114,38 @@ export default function PlotMap({
 
   const [mode, setMode] = useState<Mode>("add");
   const [basemap, setBasemap] = useState<Basemap>("osm");
+  const shapeRef = useRef<Shape>("polygon");
+  const [shape, setShape] = useState<Shape>("polygon");
   const [coords, setCoords] = useState<Coordinate[]>([]);
   const [redo, setRedo] = useState<Coordinate[]>([]);
-  const [search, setSearch] = useState("");
-  const [searching, setSearching] = useState(false);
+  const [point, setPoint] = useState<Coordinate | null>(null);
+  const [pointHa, setPointHa] = useState(String(POINT_DEFAULT_HA));
+  const [latLong, setLatLong] = useState("");
+  const [latLongError, setLatLongError] = useState("");
   const [locating, setLocating] = useState(false);
 
-  // Keep a ref in sync so the (once-bound) click handler reads the live mode.
+  // Keep refs in sync so the (once-bound) click handler reads the live mode and shape.
   useEffect(() => {
     modeRef.current = mode;
   }, [mode]);
+  useEffect(() => {
+    shapeRef.current = shape;
+  }, [shape]);
 
-  // Report the drawn polygon upward without re-binding on every parent render.
+  const haValue = Number(pointHa);
+  const haOk = Number.isFinite(haValue) && haValue > 0 && haValue <= POINT_MAX_HA;
+  // In point mode the plot is a square of the given area around the point.
+  const pointSquare = useMemo(() => (point && haOk ? squareAround(point, haValue) : null), [point, haOk, haValue]);
+  const plotCoords = shape === "polygon" ? coords : (pointSquare ?? []);
+
+  // Report the plot upward without re-binding on every parent render.
   const onPolygonChangeRef = useRef(onPolygonChange);
   onPolygonChangeRef.current = onPolygonChange;
   useEffect(() => {
-    onPolygonChangeRef.current?.(coords);
-  }, [coords]);
+    onPolygonChangeRef.current?.(plotCoords, shape === "point" ? `point_plot_${haValue}ha` : undefined);
+    // plotCoords is derived from these.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [coords, pointSquare, shape]);
 
   /* ----------------------------- map init ----------------------------- */
   useEffect(() => {
@@ -125,6 +186,10 @@ export default function PlotMap({
     // Inline so TS infers the MapBrowserEvent type from the "click" overload.
     map.on("click", (evt) => {
       if (modeRef.current !== "add") return;
+      if (shapeRef.current === "point") {
+        setPoint(evt.coordinate);
+        return;
+      }
       setCoords((prev) => [...prev, evt.coordinate]);
       setRedo([]);
     });
@@ -141,6 +206,11 @@ export default function PlotMap({
     if (!source) return;
     source.clear();
 
+    if (shape === "point") {
+      if (pointSquare) source.addFeature(new Feature(new Polygon([[...pointSquare, pointSquare[0]]])));
+      if (point) source.addFeature(new Feature(new Point(point)));
+      return;
+    }
     if (coords.length >= 3) {
       source.addFeature(
         new Feature(new Polygon([[...coords, coords[0]]])),
@@ -152,7 +222,7 @@ export default function PlotMap({
     for (const c of coords) {
       source.addFeature(new Feature(new Point(c)));
     }
-  }, [coords]);
+  }, [coords, shape, point, pointSquare]);
 
   /* ------------------------- basemap switching ------------------------ */
   useEffect(() => {
@@ -167,13 +237,13 @@ export default function PlotMap({
   }, [isFullscreen]);
 
   /* ------------------------------ stats ------------------------------- */
-  const pointCount = coords.length;
+  const pointCount = shape === "polygon" ? coords.length : point ? 1 : 0;
   const areaHa = useMemo(() => {
-    if (coords.length < 3) return 0;
-    const poly = new Polygon([[...coords, coords[0]]]);
+    if (plotCoords.length < 3) return 0;
+    const poly = new Polygon([[...plotCoords, plotCoords[0]]]);
     const m2 = getArea(poly, { projection: "EPSG:3857" });
     return m2 / 10_000;
-  }, [coords]);
+  }, [plotCoords]);
 
   /* ----------------------------- actions ------------------------------ */
   const undo = () => {
@@ -191,6 +261,14 @@ export default function PlotMap({
   const reset = () => {
     setCoords([]);
     setRedo([]);
+    setPoint(null);
+  };
+
+  const switchShape = (next: Shape) => {
+    if (next === shape) return;
+    reset();
+    setShape(next);
+    setMode("add");
   };
 
   const zoomBy = (delta: number) => {
@@ -206,25 +284,28 @@ export default function PlotMap({
       .animate({ center: fromLonLat([lon, lat]), zoom, duration: 600 });
   };
 
-  const runSearch = async (e: React.FormEvent) => {
+  /** Typed coordinates: a vertex each in polygon mode, the point in point mode. */
+  const addLatLong = (e: React.FormEvent) => {
     e.preventDefault();
-    const q = search.trim();
-    if (!q) return;
-    setSearching(true);
-    try {
-      const res = await fetch(
-        `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=${encodeURIComponent(
-          q,
-        )}`,
-        { headers: { Accept: "application/json" } },
-      );
-      const data = (await res.json()) as Array<{ lon: string; lat: string }>;
-      if (data[0]) flyTo(parseFloat(data[0].lon), parseFloat(data[0].lat));
-    } catch {
-      /* network errors are non-fatal for the demo */
-    } finally {
-      setSearching(false);
+    const pairs = parseLatLong(latLong);
+    if (!pairs) {
+      setLatLongError("Use “lat, long” in decimal degrees, e.g. -6.5971, 106.8060 (one pair per line).");
+      return;
     }
+    if (shape === "point" && pairs.length > 1) {
+      setLatLongError("Point mode takes one “lat, long” pair.");
+      return;
+    }
+    setLatLongError("");
+    const added = pairs.map(([lat, lon]) => fromLonLat([lon, lat]));
+    if (shape === "point") setPoint(added[0]);
+    else {
+      setCoords((prev) => [...prev, ...added]);
+      setRedo([]);
+    }
+    const [lat, lon] = pairs[pairs.length - 1];
+    flyTo(lon, lat, 16);
+    setLatLong("");
   };
 
   const useCurrentLocation = () => {
@@ -242,7 +323,34 @@ export default function PlotMap({
 
   /* ------------------------ shared tool buttons ----------------------- */
   const tools = (
+    <div className="flex flex-col gap-2">
     <div className="flex flex-wrap items-center gap-2">
+      {/* Polygon / Point: what is being drawn */}
+      <div role="group" aria-label="Plot shape" className="flex rounded-lg border border-slate-200 bg-white p-0.5">
+        <button
+          type="button"
+          onClick={() => switchShape("polygon")}
+          aria-pressed={shape === "polygon"}
+          className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+            shape === "polygon" ? "bg-navy text-white" : "text-navy"
+          }`}
+        >
+          <Shapes className="h-3.5 w-3.5" aria-hidden="true" />
+          Polygon
+        </button>
+        <button
+          type="button"
+          onClick={() => switchShape("point")}
+          aria-pressed={shape === "point"}
+          className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+            shape === "point" ? "bg-navy text-white" : "text-navy"
+          }`}
+        >
+          <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
+          Point
+        </button>
+      </div>
+
       {/* Grab / Add Point segmented control */}
       <div className="flex rounded-lg border border-slate-200 bg-white p-0.5">
         <button
@@ -265,10 +373,12 @@ export default function PlotMap({
           }`}
         >
           <Frame className="h-3.5 w-3.5" aria-hidden="true" />
-          Add Point
+          {shape === "point" ? "Place point" : "Add Point"}
         </button>
       </div>
 
+      {shape === "polygon" && (
+      <>
       <button
         type="button"
         onClick={undo}
@@ -287,36 +397,17 @@ export default function PlotMap({
         <Redo2 className="h-3.5 w-3.5" aria-hidden="true" />
         Redo
       </button>
+      </>
+      )}
       <button
         type="button"
         onClick={reset}
-        disabled={!coords.length}
+        disabled={shape === "polygon" ? !coords.length : !point}
         className="flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-semibold text-red-500 hover:bg-red-50 disabled:opacity-40"
       >
         <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
         Reset
       </button>
-
-      <form onSubmit={runSearch} className="relative min-w-[180px] flex-1">
-        <Search
-          className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
-          aria-hidden="true"
-        />
-        <input
-          type="search"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search Location"
-          aria-label="Search location"
-          className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-3 text-xs text-navy outline-none placeholder:text-slate-400 focus:border-navy"
-        />
-        {searching && (
-          <Loader2
-            className="absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 animate-spin text-slate-400"
-            aria-hidden="true"
-          />
-        )}
-      </form>
 
       <button
         type="button"
@@ -330,6 +421,61 @@ export default function PlotMap({
         )}
         Use current location
       </button>
+    </div>
+
+    <div className="flex flex-wrap items-start gap-2">
+      <form onSubmit={addLatLong} className="flex min-w-[240px] flex-1 items-start gap-2">
+        <label className="sr-only" htmlFor="plot-latlong">Latitude, longitude</label>
+        <textarea
+          id="plot-latlong"
+          rows={1}
+          value={latLong}
+          onChange={(e) => setLatLong(e.target.value)}
+          onKeyDown={(e) => {
+            // Enter adds; Shift+Enter starts another line for several pairs.
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              e.currentTarget.form?.requestSubmit();
+            }
+          }}
+          placeholder={shape === "point" ? "Lat, Long  e.g. -6.5971, 106.8060" : "Lat, Long  (Shift+Enter for more lines)"}
+          className="min-h-[30px] w-full resize-y rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs text-navy outline-none placeholder:font-sans placeholder:text-slate-400 focus:border-navy"
+        />
+        <button
+          type="submit"
+          disabled={!latLong.trim()}
+          className="flex flex-none items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-navy hover:bg-slate-50 disabled:opacity-40"
+        >
+          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+          {shape === "point" ? "Set point" : "Add"}
+        </button>
+      </form>
+      {shape === "point" && (
+        <label className="flex items-center gap-2 text-xs font-semibold text-navy">
+          Plot area
+          <input
+            type="number"
+            inputMode="decimal"
+            min={0.01}
+            max={POINT_MAX_HA}
+            step={0.01}
+            value={pointHa}
+            onChange={(e) => setPointHa(e.target.value)}
+            aria-invalid={!haOk}
+            className="w-20 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-navy outline-none focus:border-navy aria-[invalid=true]:border-red-400"
+          />
+          ha
+        </label>
+      )}
+    </div>
+    {latLongError && <p role="alert" className="m-0 text-xs font-medium text-red-500">{latLongError}</p>}
+    {shape === "point" && (
+      <p className="m-0 text-xs text-slate-500">
+        {haOk
+          ? `EUDR allows one point for plots up to ${POINT_MAX_HA} ha. Averos analyses a square of ${haValue} ha centred on the point.`
+          : `Enter the plot area: more than 0 and at most ${POINT_MAX_HA} ha.`}
+      </p>
+    )}
     </div>
   );
 
@@ -389,9 +535,9 @@ export default function PlotMap({
           <Frame className="h-4 w-4" aria-hidden="true" />
         </span>
         <span className="leading-tight">
-          <span className="block text-[11px] text-slate-400">Polygon</span>
+          <span className="block text-[11px] text-slate-400">{shape === "point" ? "Point" : "Polygon"}</span>
           <span className="block text-sm font-bold text-navy">
-            {pointCount} Point
+            {shape === "point" ? (point ? "1 location" : "No point yet") : `${pointCount} Point`}
           </span>
         </span>
       </div>
