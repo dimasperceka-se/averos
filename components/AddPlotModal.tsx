@@ -54,6 +54,7 @@ export default function AddPlotModal({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [drawnCoords, setDrawnCoords] = useState<Coordinate[]>([]);
+  const [drawnName, setDrawnName] = useState<string | undefined>();
   const [dragging, setDragging] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -118,7 +119,7 @@ export default function AddPlotModal({
         fc = featureCollectionFromText(await file.text(), file.name);
       } else if (tab === "draw" && drawnCoords.length >= 3) {
         filename = "drawn_plot.geojson";
-        fc = featureCollectionFromDrawn(drawnCoords);
+        fc = featureCollectionFromDrawn(drawnCoords, drawnName);
       }
     } catch {
       fc = null;
@@ -299,7 +300,10 @@ export default function AddPlotModal({
               <PlotMap
                 isFullscreen={isFullscreen}
                 onToggleFullscreen={() => setIsFullscreen((v) => !v)}
-                onPolygonChange={setDrawnCoords}
+                onPolygonChange={(coords, name) => {
+                  setDrawnCoords(coords);
+                  setDrawnName(name);
+                }}
                 onRunAnalysis={handleAnalyze}
               />
             )}
